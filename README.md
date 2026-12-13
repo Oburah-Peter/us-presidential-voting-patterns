@@ -89,6 +89,15 @@ Peter Otieno, Collins Kemboi, and Phil Collins — STA 418/518 final group proje
 
 No license is assigned in this package. Agree on a code license with all contributors and verify source data redistribution terms before publishing.
 
+## Interactive Visualizations
+
+Explore the interactive visualizations in the full research report:
+
+- [2024 US Presidential Election Map](https://oburah-peter.github.io/us-presidential-voting-patterns/)
+- [Interactive Income and Democratic Vote Share](https://oburah-peter.github.io/us-presidential-voting-patterns/)
+
+The interactive report supports hovering, zooming, and exploring state-level electoral patterns.
+
 <!-- GALLERY START -->
 ## Figure gallery
 
