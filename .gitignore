@@ -6,3 +6,5 @@
 .DS_Store
 Thumbs.db
 /data/*.csv
+!data/1976-2024-president.csv
+!data/census_data_state_2008-2024.csv
