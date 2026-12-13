@@ -1,0 +1,948 @@
+---
+title: "Socioeconomic Factors and Presidential Voting Patterns in the United States"
+subtitle: "STA 418/518 Final Group Project"
+author:
+  - "Peter Otieno"
+  - "Collins Kemboi"
+  - "Phil Collins"
+date: "2026-12-07"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+    embed-resources: true   # embeds all plots inside the rendered HTML file
+    theme: cosmo
+    fig-width: 8
+    fig-height: 5
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| code-summary: "Load packages"
+
+library(tidyverse)   # dplyr, tidyr, ggplot2, stringr, forcats, readr
+library(knitr)       # kable() for tables
+library(scales)      # percent and dollar axis labels
+library(plotly)      # interactive visualizations (extra credit)
+
+dir.create("figures", showWarnings = FALSE)
+required_files <- c("data/1976-2024-president.csv", "data/census_data_state_2008-2024.csv")
+if (!all(file.exists(required_files))) stop("Missing course CSV files: ", paste(required_files[!file.exists(required_files)], collapse = ", "))
+
+# Use the same theme and party colors in every figure
+theme_set(theme_minimal(base_size = 12))
+party_colors <- c("Democratic" = "#2166AC", "Republican" = "#B2182B")
+```
+
+# Introduction
+
+Presidential elections in the United States reflect complex political, demographic, and socioeconomic patterns. Understanding how socioeconomic characteristics are associated with voting outcomes provides an opportunity to explore relationships between economic conditions, educational attainment, poverty, and presidential election results.
+
+This project combines state-level presidential election data with United States Census data to investigate socioeconomic patterns associated with presidential voting outcomes. We study both *how* states vote (each party's share of the vote) and *how much* they vote (the number of votes cast per resident).
+
+The analysis focuses on the presidential elections of 2008, 2012, 2016, and 2024, using R for data cleaning, manipulation, visualization, descriptive statistics, and statistical inference.
+
+# Research Objectives
+
+1. Examine relationships between median household income and presidential voting patterns.
+2. Investigate associations between educational attainment and presidential vote share.
+3. Explore relationships between poverty rates and voting outcomes.
+4. Compare socioeconomic and electoral patterns across presidential election years.
+5. Examine how voter participation, measured as votes cast per capita, relates to income, poverty, and education.
+6. Apply permutation testing to evaluate selected statistical hypotheses.
+
+# Data Sources
+
+We use two data sets from the course GitHub page.
+
+- **U.S. presidential election returns, 1976–2024** (`1976-2024-president.csv`), compiled by the MIT Election Data and Science Lab. Each row is one candidate's vote total in one state in one election year, with the candidate's name, party, and the total number of votes cast in that state.
+- **State-level U.S. Census data, 2008–2024** (`census_data_state_2008-2024.csv`), from the American Community Survey (ACS). Each row is one state in one year, with population, median household income, poverty rate, and educational attainment, among other variables.
+
+The two tables share the state FIPS code (`state_fips` in the election data and `geoid` in the census data) and the year, which we use to join them.
+
+## Why we chose these data sets
+
+**Questions people care about.** How income, education, and poverty relate to voting is one of the most discussed topics in American politics. These data let us check common claims against actual numbers for every state across four elections.
+
+**A natural join.** Each data set alone is limited: the election data contain no information about who lives in each state, and the census data contain no voting information. Joining them by state and year is what makes the analysis possible. The join also lets us put vote counts on a per-person scale by dividing by each state's population, so large and small states can be compared fairly.
+
+**A good mix of variables for the project requirements.**
+
+- Quantitative: Democratic two-party vote share, votes cast per capita, median household income, poverty rate, and the share of adults with a bachelor's degree or higher.
+- Categorical: the party that won each state, census region, state income group, and election year.
+
+**Meaningful string cleaning.** The election data store state names in all capital letters and candidate names as "LAST, FIRST" (for example, "HARRIS, KAMALA D."). Producing readable labels required real work with `stringr`.
+
+**Why these four elections.** The census data include 2008 through 2024 but skip 2020, because the Census Bureau did not release standard 1-year ACS estimates that year due to the COVID-19 pandemic. Since 2020 cannot be matched to census data, we use the four presidential elections that can: 2008, 2012, 2016, and 2024.
+
+# Data Preparation and Exploratory Analysis
+
+## Data importation
+
+```{r}
+#| label: read-data
+#| code-summary: "Import both data sets"
+
+# Import presidential election data set
+pres_raw <- read_csv("data/1976-2024-president.csv", show_col_types = FALSE)
+
+# Import state-level Census data set
+census_raw <- read_csv("data/census_data_state_2008-2024.csv", show_col_types = FALSE)
+
+# The join columns must have the same type in both tables. geoid can be read as
+# text (e.g., "01"), so convert the IDs and years in both tables to integers
+census_raw <- census_raw |>
+  mutate(geoid = as.integer(geoid), year = as.integer(year))
+pres_raw <- pres_raw |>
+  mutate(state_fips = as.integer(state_fips), year = as.integer(year))
+
+# Election years that also have census data available
+study_years <- c(2008, 2012, 2016, 2024)
+```
+
+The presidential election data set contains `r comma(nrow(pres_raw))` rows and `r ncol(pres_raw)` variables, and the Census data set contains `r comma(nrow(census_raw))` rows and `r ncol(census_raw)` variables.
+
+## Initial data inspection
+
+We examine the structure and variable types of both data sets before cleaning and analysis.
+
+```{r}
+#| label: glimpse
+#| code-summary: "Variables and their types"
+
+glimpse(pres_raw)
+glimpse(census_raw)
+```
+
+In the election data, each row is one candidate in one state in one year. Most variables are text (`state`, `candidate`, `party_detailed`, `party_simplified`), and the vote counts (`candidatevotes`, `totalvotes`) are numeric. In the Census data, each row is one state (plus DC and Puerto Rico) in one year, and nearly all variables are numeric: population, median income, rent and home costs, and proportions for sex, race, education, and poverty.
+
+## Data exploration and quality assessment
+
+```{r}
+#| label: explore-levels
+#| code-summary: "Categorical levels, years, and geographic units"
+
+# Simplified party categories and how often each appears
+pres_raw |> count(party_simplified, sort = TRUE)
+
+# Election years in the election data
+sort(unique(pres_raw$year))
+
+# Years in the Census data (2020 is missing)
+sort(unique(census_raw$year))
+
+# Number of geographic units in each data set
+n_distinct(pres_raw$state)        # 50 states + DC
+n_distinct(census_raw$county_state)  # 50 states + DC + Puerto Rico
+```
+
+The Census data have 52 geographic units, one more than the election data, because they include Puerto Rico, which does not vote in presidential elections. The Census data also skip 2020.
+
+```{r}
+#| label: explore-missing
+#| code-summary: "Missing values in each data set"
+
+# Missing values in presidential election data
+pres_raw |>
+  summarize(across(everything(), ~ sum(is.na(.x)))) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Missing_Count") |>
+  filter(Missing_Count > 0) |>
+  arrange(desc(Missing_Count)) |>
+  kable(caption = "Variables with missing values in the election data")
+
+# Missing values in Census data
+census_raw |>
+  summarize(across(everything(), ~ sum(is.na(.x)))) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Missing_Count") |>
+  summarize(total_missing = sum(Missing_Count))
+
+# Which parties have missing candidate names?
+pres_raw |>
+  filter(is.na(candidate)) |>
+  count(party_simplified)
+```
+
+### Missing value assessment
+
+The Census data contain no missing values. In the election data, `notes` is missing for every row and `party_detailed` and `state_ic` are missing for some rows, but none of these are used in our analysis. `candidate` is missing for `r sum(is.na(pres_raw$candidate))` rows, almost all of them in the "OTHER" party category (typically write-in or "other" vote totals with no named candidate). Because we compute vote totals by summing `candidatevotes` within each party, these rows do not affect our results. The variables our analysis depends on, `candidatevotes`, `totalvotes`, `party_simplified`, `state`, and `year`, are essentially complete (only one row is missing `party_simplified`).
+
+## Exploring the Census variables
+
+```{r}
+#| label: tbl-income-year
+#| tbl-cap: "State median household income (USD) by election year"
+
+census_selected <- census_raw |>
+  filter(year %in% study_years)
+
+census_selected |>
+  group_by(year) |>
+  summarize(
+    Observations = n(),
+    Mean   = mean(median_income),
+    Median = median(median_income),
+    SD     = sd(median_income),
+    Minimum = min(median_income),
+    Maximum = max(median_income),
+    .groups = "drop"
+  ) |>
+  mutate(year = as.character(year)) |>
+  kable(digits = 0, format.args = list(big.mark = ","))
+```
+
+Average state median household income rose from about \$51,000 in 2008 to about \$80,000 in 2024 in nominal dollars. The minimum in every year is Puerto Rico, which is far below any state and is removed when we join to the election data.
+
+```{r}
+#| label: fig-census-trends
+#| fig-cap: "Average state poverty rate and college attainment in each election year"
+
+exported_plot <- {
+# Average poverty rate and college attainment (bachelor's degree or higher) by year
+census_selected |>
+  mutate(prop_college = prop_bachelors + prop_masters + prop_professional + prop_doctoral) |>
+  group_by(year) |>
+  summarize(`Poverty rate` = mean(prop_poverty) * 100,
+            `Bachelor's degree or higher` = mean(prop_college) * 100,
+            .groups = "drop") |>
+  pivot_longer(-year, names_to = "measure", values_to = "percent") |>
+  ggplot(aes(x = year, y = percent, color = measure)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  scale_x_continuous(breaks = study_years) +
+  scale_color_manual(values = c("Poverty rate" = "#C0392B",
+                                "Bachelor's degree or higher" = "#2166AC")) +
+  labs(x = "Year", y = "Average across states (%)", color = NULL,
+       title = "Poverty and college attainment across election years") +
+  theme(legend.position = "bottom")
+}
+ggsave("figures/fig-census-trends.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+Average college attainment rose steadily from about 27% in 2008 to about 36% in 2024. The average poverty rate peaked in 2012, after the Great Recession, at about 16%, then fell to about 12% by 2024.
+
+## Exploring the election variables
+
+```{r}
+#| label: tbl-party-frequency
+#| tbl-cap: "Candidate records by election year and party"
+
+# Frequency table: election year by party (all parties retained)
+pres_raw |>
+  filter(year %in% study_years) |>
+  mutate(party_group = str_to_title(party_simplified)) |>
+  count(year, party_group) |>
+  pivot_wider(names_from = party_group, values_from = n, values_fill = 0) |>
+  kable()
+```
+
+Each row in the election data is a candidate's line on a state ballot, so the Democratic and Republican counts are about 51 per year (one per state and DC), with a few extra in 2016 where a candidate appeared on more than one ballot line. The `NA` column is the single 2024 record with no party listed. Third-party and "Other" records are much more numerous, but they received a small share of the vote. For this reason, the rest of our analysis focuses on the two major parties, while still counting all votes when measuring overall participation.
+
+## Cleaning the election data
+
+```{r}
+#| label: clean-election
+#| code-summary: "Clean election returns with stringr"
+
+election <- pres_raw |>
+  # Keep our four elections and the two major parties
+  filter(year %in% study_years,
+         party_simplified %in% c("DEMOCRAT", "REPUBLICAN")) |>
+  mutate(
+    # "DISTRICT OF COLUMBIA" -> "District Of Columbia" -> "District of Columbia"
+    state = state |>
+      str_to_title() |>
+      str_replace(" Of ", " of "),
+    # "DEMOCRAT" -> "Democratic", "REPUBLICAN" -> "Republican"
+    party = if_else(party_simplified == "DEMOCRAT", "Democratic", "Republican"),
+    # Candidate names are stored as "LAST, FIRST MIDDLE".
+    # The regular expression captures the text before and after the comma and
+    # swaps them, so "HARRIS, KAMALA D." becomes "KAMALA D. HARRIS".
+    candidate = candidate |>
+      str_replace("^([^,]+),\\s*(.+)$", "\\2 \\1") |>
+      str_to_title() |>
+      # str_to_title() turns "MCCAIN" into "Mccain"; capitalize the letter after "Mc"
+      str_replace_all("Mc([a-z])", \(m) str_c("Mc", str_to_upper(str_sub(m, 3, 3))))
+  )
+
+# Each party's nominee in each year (the candidate with the most total votes)
+nominees <- election |>
+  group_by(year, party, candidate) |>
+  summarize(votes = sum(candidatevotes), .groups = "drop") |>
+  group_by(year, party) |>
+  slice_max(votes, n = 1) |>
+  ungroup() |>
+  select(year, party, candidate) |>
+  pivot_wider(names_from = party, values_from = candidate)
+
+kable(nominees, caption = "Major-party nominees in each election studied")
+```
+
+Some states list the same candidate on more than one ballot line (for example, a candidate nominated by both a major and a minor party in New York). We therefore add up all votes for each party within each state before computing vote shares.
+
+```{r}
+#| label: state-results
+#| code-summary: "Compute vote totals, two-party vote share, and the winner in each state"
+
+# Total votes cast in each state for all candidates, including third parties.
+# totalvotes repeats on every candidate row, so keep one value per state-year.
+total_votes <- pres_raw |>
+  filter(year %in% study_years) |>
+  group_by(year, state_fips) |>
+  summarize(total_votes = max(totalvotes), .groups = "drop")
+
+state_results <- election |>
+  group_by(year, state_fips, state, state_po, party) |>
+  summarize(votes = sum(candidatevotes), .groups = "drop") |>
+  # One row per state-year, with a column of votes for each party
+  pivot_wider(names_from = party, values_from = votes) |>
+  left_join(total_votes, by = c("year", "state_fips")) |>
+  mutate(
+    # Two-party share ignores third-party votes so states are comparable
+    dem_share = Democratic / (Democratic + Republican),
+    winner    = if_else(dem_share > 0.5, "Democratic", "Republican")
+  )
+```
+
+## Cleaning the census data
+
+```{r}
+#| label: clean-census
+#| code-summary: "Select census variables and compute college attainment"
+
+census <- census_raw |>
+  filter(year %in% study_years) |>
+  mutate(
+    # Share of adults whose highest degree is a bachelor's or above
+    prop_college = prop_bachelors + prop_masters + prop_professional + prop_doctoral
+  ) |>
+  select(geoid, year, population, median_income, prop_poverty, prop_college)
+```
+
+## Adding census regions
+
+Base R includes the census region of each of the 50 states. We add the District of Columbia, which the Census Bureau places in the South, and rename "North Central" to its modern name, "Midwest."
+
+```{r}
+#| label: regions
+#| code-summary: "Build a state-to-region lookup table"
+
+regions <- tibble(state  = state.name,
+                  region = as.character(state.region)) |>
+  add_row(state = "District of Columbia", region = "South") |>
+  mutate(region = str_replace(region, "North Central", "Midwest"))
+```
+
+## Joining the tables
+
+After joining, we use each state's population to put votes on a per-person scale:
+
+- **Votes per capita** = total votes cast ÷ state population
+- **Democratic (or Republican) votes per capita** = that party's votes ÷ state population
+
+These let us compare participation fairly between large and small states. Because population includes children and other residents who cannot vote, votes per capita is lower than the official turnout rate, but it is measured the same way for every state.
+
+We also split states into three equal-sized **income groups** within each election year (lower, middle, and higher median household income), giving a categorical version of income for group comparisons.
+
+```{r}
+#| label: join
+#| code-summary: "Join election results, census data, and regions; compute per-capita votes"
+
+analysis_df <- state_results |>
+  # Match each state-year of election results to the same state-year of census data
+  inner_join(census, by = c("state_fips" = "geoid", "year")) |>
+  left_join(regions, by = "state") |>
+  mutate(
+    # Votes on a per-person scale using census population
+    votes_per_capita = total_votes / population,
+    dem_per_capita   = Democratic / population,
+    rep_per_capita   = Republican / population,
+    winner = factor(winner, levels = c("Democratic", "Republican")),
+    region = factor(region, levels = c("Northeast", "Midwest", "South", "West")),
+    year_f = factor(year)
+  ) |>
+  # Income groups are formed within each year, since incomes rise over time
+  group_by(year) |>
+  mutate(income_group = factor(ntile(median_income, 3), levels = 1:3,
+                               labels = c("Lower income", "Middle income", "Higher income"))) |>
+  ungroup()
+
+# Check: 51 "states" (50 + DC) x 4 elections = 204 rows
+nrow(analysis_df)
+
+# Census rows that did not match an election (should be only Puerto Rico,
+# which does not vote for president)
+census |>
+  filter(year == 2024) |>
+  anti_join(state_results, by = c("geoid" = "state_fips", "year")) |>
+  left_join(distinct(census_raw, geoid, county_state), by = "geoid") |>
+  pull(county_state)
+```
+
+The joined data contain `r nrow(analysis_df)` rows: all 50 states plus the District of Columbia in each of the four elections. The only census entry left out is Puerto Rico, which does not vote in presidential elections.
+
+# Results
+
+## Summary statistics
+
+### Vote share
+
+```{r}
+#| label: tbl-winner
+#| tbl-cap: "Socioeconomic characteristics of states by election year and winning party"
+
+analysis_df |>
+  group_by(year, winner) |>
+  summarize(
+    n_states       = n(),
+    mean_income    = mean(median_income),
+    sd_income      = sd(median_income),
+    mean_college   = mean(prop_college),
+    sd_college     = sd(prop_college),
+    mean_poverty   = mean(prop_poverty),
+    .groups = "drop"
+  ) |>
+  # Make year text so the thousands separator doesn't print it as "2,008"
+  mutate(year = as.character(year)) |>
+  kable(digits = c(0, 0, 0, 0, 0, 3, 3, 3),
+        format.args = list(big.mark = ","),
+        col.names = c("Year", "Winner", "States", "Mean income ($)", "SD income ($)",
+                      "Mean prop. college", "SD prop. college", "Mean prop. poverty"))
+```
+
+@tbl-winner shows a consistent pattern in all four elections. States won by the Democratic candidate had, on average, higher median household incomes, a larger share of college-educated adults, and slightly lower poverty rates than states won by the Republican candidate. In 2024, for example, Democratic-won states averaged about 42% college attainment compared with about 33% in Republican-won states, and their median incomes were roughly \$18,000 higher. The number of states won by each party also shifted over time: Democrats won 29 states (counting DC) in 2008 but 20 in 2024. Income figures are in nominal dollars, so the rise in income across years partly reflects inflation.
+
+```{r}
+#| label: tbl-corr
+#| tbl-cap: "Democratic vote share and its correlation with socioeconomic variables, by year"
+
+corr_by_year <- analysis_df |>
+  group_by(year) |>
+  summarize(
+    n_states        = n(),
+    mean_dem_share  = mean(dem_share),
+    sd_dem_share    = sd(dem_share),
+    r_income        = cor(dem_share, median_income),
+    r_college       = cor(dem_share, prop_college),
+    r_poverty       = cor(dem_share, prop_poverty)
+  )
+
+corr_by_year |>
+  kable(digits = 3,
+        col.names = c("Year", "States", "Mean Dem. share", "SD Dem. share",
+                      "r (income)", "r (college)", "r (poverty)"))
+```
+
+@tbl-corr summarizes how strongly each socioeconomic variable is related to the Democratic two-party vote share in each year. Educational attainment has the strongest relationship of the three in every year, and it grew stronger over time, rising from about 0.71 in 2008 to about 0.84 in 2024. The correlation with income also strengthened, from about 0.51 to 0.72. The correlation with poverty is weak and negative in every year (around −0.2), so poverty rate alone tells us little about how a state votes. The average state-level Democratic share fell from about 52% in 2008 to about 48% in 2024.
+
+### Votes per capita
+
+```{r}
+#| label: tbl-percapita
+#| tbl-cap: "Votes cast per 100 residents by year and state income group"
+
+analysis_df |>
+  group_by(year, income_group) |>
+  summarize(
+    n_states        = n(),
+    mean_votes_pc   = mean(votes_per_capita) * 100,
+    sd_votes_pc     = sd(votes_per_capita) * 100,
+    mean_dem_pc     = mean(dem_per_capita) * 100,
+    mean_rep_pc     = mean(rep_per_capita) * 100,
+    mean_dem_share  = mean(dem_share),
+    .groups = "drop"
+  ) |>
+  mutate(year = as.character(year)) |>
+  kable(digits = c(0, 0, 0, 1, 1, 1, 1, 3),
+        col.names = c("Year", "Income group", "States", "Mean votes per 100",
+                      "SD votes per 100", "Dem. votes per 100", "Rep. votes per 100",
+                      "Mean Dem. share"))
+```
+
+@tbl-percapita expresses votes per 100 residents so the numbers are easy to read. Overall participation was similar across income groups, at roughly 42 to 48 votes per 100 residents, though lower-income states had slightly fewer votes per resident in 2016 and 2024. The groups differ much more in *which party* received those votes. In every year, higher-income states cast more Democratic votes per resident and fewer Republican votes per resident than lower-income states. In 2024, for example, higher-income states cast about 27 Democratic and 20 Republican votes per 100 residents, while lower-income states cast about 18 Democratic and 27 Republican votes per 100 residents. Votes per capita were highest in 2024 and lowest in 2012.
+
+```{r}
+#| label: tbl-percapita-corr
+#| tbl-cap: "Votes per capita and its correlation with socioeconomic variables, by year"
+
+vpc_corr_by_year <- analysis_df |>
+  group_by(year) |>
+  summarize(
+    mean_votes_pc = mean(votes_per_capita) * 100,
+    sd_votes_pc   = sd(votes_per_capita) * 100,
+    min_votes_pc  = min(votes_per_capita) * 100,
+    max_votes_pc  = max(votes_per_capita) * 100,
+    r_income      = cor(votes_per_capita, median_income),
+    r_college     = cor(votes_per_capita, prop_college),
+    r_poverty     = cor(votes_per_capita, prop_poverty)
+  )
+
+vpc_corr_by_year |>
+  kable(digits = c(0, 1, 1, 1, 1, 3, 3, 3),
+        col.names = c("Year", "Mean votes per 100", "SD", "Min", "Max",
+                      "r (income)", "r (college)", "r (poverty)"))
+```
+
+@tbl-percapita-corr shows a different pattern than for vote share. For participation, **poverty** is the strongest of the three variables: states with higher poverty rates cast fewer votes per resident, and this negative relationship grew stronger over time, from about −0.35 in 2008 to about −0.46 in 2024. College attainment has a weaker positive relationship (about 0.2 to 0.35), and income is only weakly related to participation (under 0.2). In 2024, votes per 100 residents ranged from about 36 (Hawaii) to 60 (Maine).
+
+## Visualizations
+
+```{r}
+#| label: fig-states-won
+#| fig-cap: "Number of states (including DC) won by each party"
+
+exported_plot <- {
+# Plot 1: grouped bar chart (two categorical variables: year and winner)
+analysis_df |>
+  count(year_f, winner) |>
+  ggplot(aes(x = year_f, y = n, fill = winner)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = n), position = position_dodge(width = 0.9),
+            vjust = -0.4, size = 3.5) +
+  scale_fill_manual(values = party_colors) +
+  labs(x = "Election year", y = "States won", fill = "Winner",
+       title = "States won by each party")
+}
+ggsave("figures/fig-states-won.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-states-won shows the Democratic candidate winning a majority of states in 2008 and 2012 and the Republican candidate winning a majority in 2016 and 2024. Note that the number of states won is not the same as the Electoral College result, because states have different numbers of electoral votes.
+
+```{r}
+#| label: fig-college-scatter
+#| fig-cap: "College attainment and Democratic vote share, by election year"
+#| fig-height: 6
+
+exported_plot <- {
+# Plot 2: faceted scatter plot with linear trend lines (two quantitative variables)
+analysis_df |>
+  ggplot(aes(x = prop_college, y = dem_share)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey50") +
+  geom_point(aes(color = region), alpha = 0.8) +
+  geom_smooth(method = "lm", se = FALSE, color = "black", linewidth = 0.7) +
+  facet_wrap(~ year) +
+  scale_x_continuous(labels = scales::percent) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Adults with a bachelor's degree or higher",
+       y = "Democratic two-party vote share", color = "Region",
+       title = "Education and presidential vote share",
+       subtitle = "Dashed line = 50%; black line = least-squares fit")
+}
+ggsave("figures/fig-college-scatter.png", plot = exported_plot, width = 8, height = 6, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-college-scatter shows a clear positive relationship between college attainment and Democratic vote share in every election, and the trend lines get steeper over time. The point in the upper right of each panel is the District of Columbia, which has both the highest college attainment and the highest Democratic share. Coloring by region shows that Southern states cluster in the lower left, while many Northeastern states sit in the upper right.
+
+```{r}
+#| label: fig-income-box
+#| fig-cap: "Median household income by winning party in each election"
+
+exported_plot <- {
+# Plot 3: side-by-side box plots (quantitative vs. categorical)
+analysis_df |>
+  ggplot(aes(x = year_f, y = median_income, fill = winner)) +
+  geom_boxplot(alpha = 0.75, outlier.shape = 21) +
+  scale_fill_manual(values = party_colors) +
+  scale_y_continuous(labels = scales::dollar) +
+  labs(x = "Election year", y = "State median household income (nominal $)",
+       fill = "Winner", title = "State income by winning party")
+}
+ggsave("figures/fig-income-box.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-income-box shows that in every year, the median income of Democratic-won states sits above that of Republican-won states, and the gap widens over time. There is still considerable overlap between the two groups, so income alone does not determine which party wins a state.
+
+```{r}
+#| label: fig-poverty-participation
+#| fig-cap: "Poverty rate and votes cast per 100 residents, by election year"
+#| fig-height: 6
+
+exported_plot <- {
+# Plot 4: faceted scatter plot of participation against poverty
+analysis_df |>
+  ggplot(aes(x = prop_poverty, y = votes_per_capita * 100)) +
+  geom_point(aes(color = winner), alpha = 0.8) +
+  geom_smooth(method = "lm", se = FALSE, color = "black", linewidth = 0.7) +
+  facet_wrap(~ year) +
+  scale_color_manual(values = party_colors) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Residents below the poverty line",
+       y = "Votes cast per 100 residents",
+       color = "State winner",
+       title = "Poverty and voter participation",
+       subtitle = "Black line = least-squares fit")
+}
+ggsave("figures/fig-poverty-participation.png", plot = exported_plot, width = 8, height = 6, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-poverty-participation shows that states with higher poverty rates consistently cast fewer votes per resident, and the downward trend is visible in every election. States won by each party appear across the full range, so this pattern reflects participation rather than which party won.
+
+```{r}
+#| label: fig-party-percapita
+#| fig-cap: "Democratic and Republican votes per 100 residents, by state income group"
+#| fig-height: 6
+
+exported_plot <- {
+# Plot 5: grouped bar chart of each party's votes per capita by income group
+analysis_df |>
+  group_by(year, income_group) |>
+  summarize(Democratic = mean(dem_per_capita) * 100,
+            Republican = mean(rep_per_capita) * 100,
+            .groups = "drop") |>
+  pivot_longer(c(Democratic, Republican), names_to = "party", values_to = "votes_per_100") |>
+  ggplot(aes(x = income_group, y = votes_per_100, fill = party)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ year) +
+  scale_fill_manual(values = party_colors) +
+  labs(x = "State income group (within year)",
+       y = "Average votes per 100 residents",
+       fill = "Party",
+       title = "Each party's votes per resident by state income") +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+}
+ggsave("figures/fig-party-percapita.png", plot = exported_plot, width = 8, height = 6, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-party-percapita shows the per-capita pattern from @tbl-percapita. Moving from lower-income to higher-income states, Democratic votes per resident rise and Republican votes per resident fall, in every year. Total participation changes much less across income groups than the split between the parties does.
+
+```{r}
+#| label: fig-share-density
+#| fig-cap: "Distribution of Democratic vote share across states"
+
+exported_plot <- {
+# Plot 6: overlaid density curves (one quantitative variable by a categorical one)
+analysis_df |>
+  ggplot(aes(x = dem_share, fill = year_f, color = year_f)) +
+  geom_density(alpha = 0.15, linewidth = 0.8) +
+  geom_vline(xintercept = 0.5, linetype = "dashed") +
+  scale_x_continuous(labels = scales::percent) +
+  scale_fill_viridis_d(end = 0.85) +
+  scale_color_viridis_d(end = 0.85) +
+  labs(x = "Democratic two-party vote share", y = "Density",
+       fill = "Year", color = "Year",
+       title = "How state vote shares are distributed")
+}
+ggsave("figures/fig-share-density.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-share-density shows that the distribution of state vote shares moved to the left (toward the Republican candidate) between 2008 and 2024. The long right tail in every year is the District of Columbia.
+
+```{r}
+#| label: fig-dumbbell
+#| fig-cap: "Change in Democratic vote share from 2008 to 2024 in each state"
+#| fig-height: 10
+
+exported_plot <- {
+# Plot 7: dumbbell chart (change in a quantitative variable for each state)
+change_df <- analysis_df |>
+  filter(year %in% c(2008, 2024)) |>
+  select(state, year, dem_share, prop_college) |>
+  pivot_wider(names_from = year, values_from = c(dem_share, prop_college)) |>
+  mutate(change = dem_share_2024 - dem_share_2008,
+         direction = if_else(change > 0, "Moved Democratic", "Moved Republican"))
+
+change_df |>
+  ggplot(aes(y = fct_reorder(state, change))) +
+  geom_segment(aes(x = dem_share_2008, xend = dem_share_2024,
+                   yend = fct_reorder(state, change)), color = "grey60") +
+  geom_point(aes(x = dem_share_2008, shape = "2008"), size = 2) +
+  geom_point(aes(x = dem_share_2024, shape = "2024", color = direction), size = 2.5) +
+  geom_vline(xintercept = 0.5, linetype = "dashed") +
+  scale_color_manual(values = c("Moved Democratic" = "#2166AC",
+                                "Moved Republican" = "#B2182B")) +
+  scale_shape_manual(values = c("2008" = 1, "2024" = 16)) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Democratic two-party vote share", y = NULL,
+       shape = "Year", color = "2024 direction",
+       title = "Change in vote share, 2008 to 2024",
+       subtitle = "States sorted by the size of the change")
+}
+ggsave("figures/fig-dumbbell.png", plot = exported_plot, width = 8, height = 10, dpi = 180, bg = "white")
+exported_plot
+```
+
+```{r}
+#| label: flipped
+#| code-summary: "States whose winner changed between 2008 and 2024"
+
+flipped <- analysis_df |>
+  filter(year %in% c(2008, 2024)) |>
+  select(state, year, winner) |>
+  pivot_wider(names_from = year, values_from = winner, names_prefix = "y") |>
+  filter(y2008 != y2024) |>
+  pull(state)
+
+# Correlation between a state's 2008 college attainment and its change in vote share
+r_change <- cor(change_df$prop_college_2008, change_df$change)
+```
+
+@fig-dumbbell shows that most states moved toward the Republican candidate between 2008 and 2024, but not all by the same amount. `r length(flipped)` states changed from Democratic to Republican: `r str_flatten_comma(flipped, last = ", and ")`. States with higher college attainment in 2008 tended to move less, or even toward the Democratic candidate (correlation between 2008 college attainment and the change in vote share: `r round(r_change, 2)`). This is consistent with the growing education divide seen in @tbl-corr.
+
+```{r}
+#| label: fig-corr-heatmap
+#| fig-cap: "Correlation of each socioeconomic variable with vote share and with votes per capita"
+#| fig-height: 6
+
+exported_plot <- {
+# Plot 8: heat map (correlations across years, variables, and outcomes)
+bind_rows(
+  corr_by_year |>
+    select(year, r_income, r_college, r_poverty) |>
+    mutate(outcome = "Democratic vote share"),
+  vpc_corr_by_year |>
+    select(year, r_income, r_college, r_poverty) |>
+    mutate(outcome = "Votes per capita")
+) |>
+  pivot_longer(starts_with("r_"), names_to = "variable", values_to = "r") |>
+  mutate(variable = variable |>
+           str_remove("^r_") |>
+           str_replace("college", "college attainment") |>
+           str_to_sentence()) |>
+  ggplot(aes(x = factor(year), y = variable, fill = r)) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_text(aes(label = round(r, 2)), size = 4) +
+  facet_wrap(~ outcome, ncol = 1) +
+  scale_fill_gradient2(low = "#B2182B", mid = "white", high = "#2166AC",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(x = "Election year", y = NULL, fill = "Correlation",
+       title = "Strength of each relationship over time")
+}
+ggsave("figures/fig-corr-heatmap.png", plot = exported_plot, width = 8, height = 6, dpi = 180, bg = "white")
+exported_plot
+```
+
+@fig-corr-heatmap brings our objectives together. For **vote share** (top), education and income are the strongest predictors and became stronger with each election, while poverty stays weak. For **votes per capita** (bottom), the pattern reverses: poverty has the strongest relationship, and it is negative and growing stronger, while income is only weakly related.
+
+## Permutation tests
+
+### Test 1: College attainment and the winning party
+
+Our scatter plots and tables suggest that states won by the Democratic candidate have higher college attainment. We use a permutation test to check whether this difference in 2024 is larger than we would expect by chance.
+
+- $H_0$: College attainment is unrelated to which party won the state, so $\mu_{\text{Dem}} - \mu_{\text{Rep}} = 0$.
+- $H_A$: $\mu_{\text{Dem}} - \mu_{\text{Rep}} \neq 0$.
+
+Here $\mu$ is the mean proportion of adults with a bachelor's degree or higher among the states each party won. If $H_0$ were true, the "winner" labels would be interchangeable, so we randomly shuffle them many times and see how often a difference at least as large as the observed one occurs.
+
+```{r}
+#| label: perm-test
+#| code-summary: "Permutation test for the difference in mean college attainment (2024)"
+
+df_2024 <- analysis_df |> filter(year == 2024)
+
+# Function computing mean college attainment in Democratic minus Republican states
+diff_means <- function(college, winner) {
+  mean(college[winner == "Democratic"]) - mean(college[winner == "Republican"])
+}
+
+obs_diff <- diff_means(df_2024$prop_college, df_2024$winner)
+
+set.seed(418)
+n_perm <- 5000
+
+# Shuffle the winner labels and recompute the difference each time
+perm_diffs <- replicate(n_perm, {
+  diff_means(df_2024$prop_college, sample(df_2024$winner))
+})
+
+# Two-sided p-value
+p_value <- mean(abs(perm_diffs) >= abs(obs_diff))
+
+# If no shuffle is as extreme as the observed difference, the p-value is smaller
+# than 1 / n_perm, so report it that way instead of as exactly 0
+p_value_report <- if_else(p_value == 0,
+                          str_c("< ", format(1 / n_perm, scientific = FALSE)),
+                          as.character(round(p_value, 4)))
+
+tibble(`Democratic-won states` = mean(df_2024$prop_college[df_2024$winner == "Democratic"]),
+       `Republican-won states` = mean(df_2024$prop_college[df_2024$winner == "Republican"]),
+       `Observed difference`   = obs_diff,
+       `Largest shuffled difference` = max(abs(perm_diffs)),
+       `p-value` = p_value_report) |>
+  kable(digits = 3)
+```
+
+```{r}
+#| label: fig-perm
+#| fig-cap: "Permutation null distribution of the difference in mean college attainment"
+
+exported_plot <- {
+tibble(diff = perm_diffs) |>
+  ggplot(aes(x = diff)) +
+  geom_histogram(bins = 40, fill = "grey65", color = "white") +
+  geom_vline(xintercept = obs_diff, color = "red", linewidth = 1) +
+  scale_x_continuous(labels = scales::label_percent(accuracy = 1)) +
+  labs(x = "Difference in mean college attainment (Democratic - Republican states)",
+       y = "Count", title = "Permutation null distribution (2024)",
+       subtitle = "Red line = observed difference")
+}
+ggsave("figures/fig-perm.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+In 2024, states won by the Democratic candidate had a mean college attainment about 9.4 percentage points higher than states won by the Republican candidate. Across `r scales::comma(n_perm)` random shuffles of the winner labels, the largest difference produced by chance was only about `r scales::percent(max(abs(perm_diffs)), accuracy = 0.1)`, and none reached the observed value. The p-value is therefore `r p_value_report`. We have very strong evidence that mean college attainment differed between the states won by each party in 2024.
+
+### Test 2: Poverty and votes per capita
+
+@fig-poverty-participation suggests that higher-poverty states cast fewer votes per resident. We test whether the 2024 correlation between poverty rate and votes per capita is stronger than chance would produce.
+
+- $H_0$: Poverty rate and votes per capita are unrelated, so $\rho = 0$.
+- $H_A$: $\rho \neq 0$.
+
+If $H_0$ were true, any state's votes per capita could just as easily be paired with any other state's poverty rate. We shuffle the votes-per-capita values across states, recompute the correlation each time, and compare the results with the observed correlation.
+
+```{r}
+#| label: perm-test-corr
+#| code-summary: "Permutation test for the correlation between poverty and votes per capita (2024)"
+
+obs_r <- cor(df_2024$prop_poverty, df_2024$votes_per_capita)
+
+set.seed(518)
+
+# Shuffle votes per capita across states, breaking any link with poverty
+perm_rs <- replicate(n_perm, {
+  cor(df_2024$prop_poverty, sample(df_2024$votes_per_capita))
+})
+
+# Two-sided p-value
+p_value_r <- mean(abs(perm_rs) >= abs(obs_r))
+p_value_r_report <- if_else(p_value_r == 0,
+                            str_c("< ", format(1 / n_perm, scientific = FALSE)),
+                            as.character(round(p_value_r, 4)))
+
+tibble(`Observed correlation` = obs_r,
+       `Shuffles at least as extreme` = sum(abs(perm_rs) >= abs(obs_r)),
+       `p-value` = p_value_r_report) |>
+  kable(digits = 3)
+```
+
+```{r}
+#| label: fig-perm-corr
+#| fig-cap: "Permutation null distribution of the correlation between poverty and votes per capita"
+
+exported_plot <- {
+tibble(r = perm_rs) |>
+  ggplot(aes(x = r)) +
+  geom_histogram(bins = 40, fill = "grey65", color = "white") +
+  geom_vline(xintercept = obs_r, color = "red", linewidth = 1) +
+  labs(x = "Correlation between poverty rate and votes per capita",
+       y = "Count", title = "Permutation null distribution (2024)",
+       subtitle = "Red line = observed correlation")
+}
+ggsave("figures/fig-perm-corr.png", plot = exported_plot, width = 8, height = 5, dpi = 180, bg = "white")
+exported_plot
+```
+
+In 2024, the observed correlation between poverty rate and votes per capita was `r round(obs_r, 2)`. Only `r sum(abs(perm_rs) >= abs(obs_r))` of the `r scales::comma(n_perm)` shuffled correlations were at least this far from zero, giving a p-value of `r p_value_r_report`. We have strong evidence that, across states, higher poverty rates are associated with fewer votes cast per resident.
+
+Both tests describe associations, not causal effects. Poverty, education, income, age structure, and the share of residents who are eligible to vote are all related to one another, and any of them could help explain these patterns. Also, both tests compare whole states, so they say nothing about how individual people voted or whether they voted. Drawing conclusions about individuals from group-level data is known as the *ecological fallacy*.
+
+## Interactive visualizations (extra credit)
+
+Hover over any state to see its details.
+
+```{r}
+#| label: fig-map
+#| fig-cap: "Democratic two-party vote share by state, 2024"
+
+exported_plot <- {
+# Interactive choropleth map built with plotly
+df_2024 |>
+  mutate(hover = str_glue(
+    "<b>{state}</b><br>",
+    "Democratic share: {scales::percent(dem_share, accuracy = 0.1)}<br>",
+    "Votes per 100 residents: {round(votes_per_capita * 100, 1)}<br>",
+    "Median income: {scales::dollar(median_income)}<br>",
+    "College attainment: {scales::percent(prop_college, accuracy = 0.1)}<br>",
+    "Poverty rate: {scales::percent(prop_poverty, accuracy = 0.1)}"
+  )) |>
+  plot_geo(locationmode = "USA-states") |>
+  add_trace(
+    type = "choropleth",
+    locations = ~state_po,
+    z = ~dem_share * 100,
+    text = ~hover, hoverinfo = "text",
+    # Red below 50%, white at 50%, blue above 50%
+    zmin = 20, zmax = 80,
+    colorscale = list(c(0, "#B2182B"), c(0.5, "#F7F7F7"), c(1, "#2166AC")),
+    colorbar = list(title = "Dem. share (%)"),
+    marker = list(line = list(color = "white", width = 0.5))
+  ) |>
+  layout(geo = list(scope = "usa", projection = list(type = "albers usa")))
+}
+htmlwidgets::saveWidget(exported_plot, "figures/fig-map.html", selfcontained = TRUE)
+exported_plot
+```
+
+```{r}
+#| label: fig-interactive-scatter
+#| fig-cap: "Median income and Democratic vote share (interactive)"
+
+exported_plot <- {
+# Interactive scatter: ggplot converted with ggplotly(); the "text" aesthetic
+# controls what appears when hovering
+p <- analysis_df |>
+  ggplot(aes(x = median_income, y = dem_share, color = winner,
+             text = str_glue("{state} ({year})"))) +
+  geom_point(alpha = 0.75) +
+  facet_wrap(~ year, scales = "free_x") +
+  scale_color_manual(values = party_colors) +
+  scale_x_continuous(labels = scales::dollar) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Median household income", y = "Democratic two-party share",
+       color = "Winner")
+
+ggplotly(p, tooltip = c("text", "x", "y"))
+}
+htmlwidgets::saveWidget(exported_plot, "figures/fig-interactive-scatter.html", selfcontained = TRUE)
+exported_plot
+```
+
+# Conclusions
+
+## Key findings
+
+1. **Income (Objective 1).** States with higher median household incomes tended to give a larger share of their vote to the Democratic candidate, and this relationship strengthened over time (correlation rising from about 0.51 in 2008 to 0.72 in 2024). Per resident, higher-income states cast more Democratic votes and fewer Republican votes than lower-income states.
+2. **Education (Objective 2).** College attainment was the strongest of the three socioeconomic predictors of Democratic vote share in every election, with a correlation of about 0.84 by 2024. A permutation test showed the 2024 difference in college attainment between Democratic-won and Republican-won states (about 9.4 percentage points) is far larger than expected by chance.
+3. **Poverty (Objective 3).** Poverty rates had only a weak relationship with *which party* a state favored (correlation around −0.2), but a clear relationship with *how many people voted*: higher-poverty states cast fewer votes per resident, and a permutation test confirmed this association in 2024.
+4. **Change over time (Objective 4).** Between 2008 and 2024, the average state shifted toward the Republican candidate and nine states flipped from Democratic to Republican. At the same time, the education and income divides in vote share grew wider, and the link between poverty and lower participation also became stronger.
+5. **Participation (Objective 5).** Votes per capita varied from about 36 to 60 votes per 100 residents across states in 2024 and were highest in 2024 among the four elections. Poverty was the strongest of our three variables for participation, while income was only weakly related to it.
+6. **Permutation testing (Objective 6).** Two permutation tests on the 2024 data both gave strong evidence of real associations: states won by the Democratic candidate had higher mean college attainment than states won by the Republican candidate, and states with higher poverty rates cast fewer votes per resident.
+
+## Limitations
+
+- **State-level data (ecological fallacy).** We compare states, not people. A strong state-level relationship between education and vote share does not tell us how individual college graduates voted.
+- **Votes per capita is not turnout.** We divide by total population, which includes children and residents who are not eligible to vote. States with younger populations or more non-citizen residents will have lower votes per capita even if eligible voters participate at the same rate.
+- **Small sample.** Each election has only 51 observations, and the District of Columbia is an extreme outlier on several variables, which can inflate correlations.
+- **Correlation is not causation.** Income, education, poverty, urbanization, race, age, and region are all related to one another, and we did not adjust for these confounders.
+- **Missing 2020.** Census estimates are unavailable for 2020, so we could not include that election.
+- **Nominal dollars.** Median income is not adjusted for inflation, so incomes should be compared within a year rather than across years.
+- **Two-party share.** Removing third-party votes makes states comparable, but ignores elections where third parties drew a meaningful share, such as 2016.
+
+## Next steps
+
+Future work could divide votes by the voting-age or citizen voting-age population to measure turnout more accurately, use the county-level census data to study the same questions at a finer scale, adjust for several variables at once with a regression model, and convert incomes to constant dollars so changes over time can be compared directly.
+
+# Group Member Contributions
+
+<!-- Adjust these so they reflect who actually did what. -->
+
+| Group member | Contributions |
+|---|---|
+| Peter Otieno | Data selection and justification; reading, cleaning, and joining the data sets; string manipulation with `stringr`; per-capita variables; summary tables |
+| Collins Kemboi | ggplot visualizations and their interpretations; interactive map and plots |
+| Phil Collins | Permutation tests and their interpretation; conclusions and limitations; publishing the report with GitHub Pages |
+
+All group members reviewed and edited the final report and contributed to the presentation.

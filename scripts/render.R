@@ -1,0 +1,5 @@
+if (!file.exists("index.qmd")) stop("Run from the repository root.")
+quarto <- Sys.which("quarto")
+if (!nzchar(quarto)) stop("Install Quarto and add it to PATH.")
+status <- system2(quarto, c("render", "index.qmd"))
+if (status != 0) stop("Quarto rendering failed.")
