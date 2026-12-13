@@ -22,8 +22,29 @@ jobs:
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
 
-      - name: Install R packages
+      - name: Install R dependencies
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: |
+            any::rmarkdown
+            any::knitr
+            any::tidyverse
+            any::ggplot2
+            any::plotly
+            any::htmlwidgets
+            any::scales
+            any::viridis
+            any::patchwork
+            any::corrplot
+            any::DT
+            any::here
+          needs: website
+
+      - name: Install project packages
         run: Rscript scripts/install-packages.R
+
+      - name: Verify rendering dependencies
+        run: Rscript -e 'library(rmarkdown); library(knitr)'
 
       - name: Render analysis
         run: Rscript scripts/render.R
