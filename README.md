@@ -88,3 +88,30 @@ Peter Otieno, Collins Kemboi, and Phil Collins — STA 418/518 final group proje
 ## License and data attribution
 
 No license is assigned in this package. Agree on a code license with all contributors and verify source data redistribution terms before publishing.
+
+<!-- GALLERY START -->
+## Figure gallery
+
+![fig-census-trends](figures/fig-census-trends.png)
+
+![fig-college-scatter](figures/fig-college-scatter.png)
+
+![fig-corr-heatmap](figures/fig-corr-heatmap.png)
+
+![fig-dumbbell](figures/fig-dumbbell.png)
+
+![fig-income-box](figures/fig-income-box.png)
+
+![fig-party-percapita](figures/fig-party-percapita.png)
+
+![fig-perm-corr](figures/fig-perm-corr.png)
+
+![fig-perm](figures/fig-perm.png)
+
+![fig-poverty-participation](figures/fig-poverty-participation.png)
+
+![fig-share-density](figures/fig-share-density.png)
+
+![fig-states-won](figures/fig-states-won.png)
+
+<!-- GALLERY END -->
